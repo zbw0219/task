@@ -1,0 +1,529 @@
+% !TeX program = xelatex
+% English manuscript, based on the revised current-238 Chinese manuscript.
+% Author information is intentionally blank.
+\documentclass[preprint,11pt,numbers,sort&compress]{elsarticle}
+\usepackage[a4paper,margin=25mm]{geometry}
+\usepackage{lmodern}
+
+\usepackage{amsmath,amssymb,mathtools}
+\usepackage{graphicx,booktabs,array,tabularx,xcolor,makecell}
+\usepackage{caption,placeins,enumitem}
+\usepackage[hidelinks,unicode]{hyperref}
+\usepackage{bookmark}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\newcommand{\norm}[1]{\left\lVert#1\right\rVert}
+\setlength{\emergencystretch}{4em}
+\setlength{\tabcolsep}{5.5pt}
+\renewcommand{\arraystretch}{1.18}
+\setlength{\aboverulesep}{0.4ex}
+\setlength{\belowrulesep}{0.6ex}
+\captionsetup{font=small,labelfont=bf,justification=raggedright,singlelinecheck=false,skip=5pt}
+\setlist{nosep,leftmargin=1.6em}
+\renewcommand{\topfraction}{0.95}
+\renewcommand{\bottomfraction}{0.90}
+\renewcommand{\textfraction}{0.05}
+\renewcommand{\floatpagefraction}{0.7}
+\setcounter{topnumber}{3}\setcounter{totalnumber}{5}
+\setlength{\textfloatsep}{10pt plus 2pt minus 2pt}
+\setlength{\floatsep}{9pt plus 2pt minus 2pt}
+\setlength{\abovedisplayskip}{9pt plus 2pt minus 2pt}
+\setlength{\belowdisplayskip}{9pt plus 2pt minus 2pt}
+\setlength{\abovedisplayshortskip}{7pt plus 1pt minus 1pt}
+\setlength{\belowdisplayshortskip}{7pt plus 1pt minus 1pt}
+\makeatletter\setlength{\@fptop}{0pt}\makeatother
+\raggedbottom
+\makeatletter\let\ps@pprintTitle\ps@plain\makeatother
+
+\hypersetup{pdftitle={Trimming-constrained NURBS residual learning for local CAD surface completion},pdfauthor={},pdflang={en}}
+\captionsetup[table]{justification=raggedright,singlelinecheck=false,position=top,skip=6pt}
+\setlength{\intextsep}{11pt plus 2pt minus 2pt}
+\begin{document}
+\begin{frontmatter}
+\title{Trimming-constrained NURBS residual learning for local CAD surface completion}
+\begin{abstract}
+Recovering missing freeform surfaces in CAD models requires an editable patch that restores the missing shape and fits the surrounding faces.
+Although geometric filling methods can span the opening, the boundary constraints alone leave the interior shape underdetermined.
+Generative methods for CAD boundary representations can infer missing geometry, yet they do not always produce a patch that fits a prescribed opening.
+To improve shape recovery while preserving attachment, we propose a trimming-constrained residual learning method that refines a non-uniform rational B-spline (NURBS) patch by learning control-point displacements together with bounded rational-weight and interior-knot updates under explicit attachment constraints.
+We first initialize the patch with Open CASCADE's MakeFilling and project its control grid to match prescribed positions sampled along the trimming curves.
+The network predicts these updates from the projected patch, its NURBS basis, the opening boundary, and neighboring faces. A differentiable projection rebuilds the rational collocation operator after parameter updates and adjusts the control grid to preserve the prescribed positions at the trim samples.
+During training, NURBS-Diff evaluates the refined surface and enables gradients from an area-weighted squared Chamfer loss to pass through the projection.
+The fixed-basis workflow reduces mean squared Chamfer distance by 23.00\% on the test cases relative to the MakeFilling initialization and yields a smaller mean maximum sampled attachment gap than XNURBS in paired comparisons. A preliminary parameter-aware extension updates internal knots and weights, reduces mean squared Chamfer distance by 25.25\% relative to MakeFilling, and keeps the maximum sampled G0 collocation residual at $1.19\times10^{-7}$.
+\end{abstract}
+\begin{keyword}
+CAD surface completion \sep NURBS \sep Parameter refinement \sep Residual learning \sep Trimming boundary \sep Differentiable projection
+\end{keyword}
+\end{frontmatter}
+
+\section{Introduction}
+\label{sec:introduction}
+
+Local CAD surface completion reconstructs a missing freeform face from its opening and the retained surrounding faces, and the replacement must remain editable as a non-uniform rational B-spline (NURBS)~\citep{piegl1997} patch for downstream design and manufacturing. This task arises when repairing damaged CAD models, restoring faces lost during model exchange, and completing models reconstructed from incomplete scans. In the literature, existing approaches fall into two families. Geometric methods construct a patch from the opening and its supporting geometry: Coons interpolation~\citep{coons1967} blends boundary curves, variational fairing~\citep{moreton1992} minimizes geometric energy under boundary constraints, and Open CASCADE's MakeFilling~\citep{occtfilling} builds a filling patch from the opening and its supports. Learned generative methods instead infer missing geometry from a partial model: BrepGen~\citep{brepgen2024} and BrepDiff~\citep{brepdiff2025} learn distributions of surface geometry and topology in CAD boundary representations (B-reps). Both families leave part of the local completion problem open. Several interior shapes can satisfy the same boundary conditions, so a fill guided by smoothness can span the opening while flattening curvature variations of the original face. B-rep generators can infer plausible missing geometry, but conditioning on existing faces does not ensure that the generated patch matches the trimming curves of a specified opening. Local completion therefore requires both recovering the interior shape and matching the prescribed attachment positions so that the patch can be joined to the retained faces.
+
+In this work, we propose a trimming-constrained residual learning framework that uses a geometric fill as a starting point and learns how to correct its shape from the neighboring faces. A fixed NURBS basis makes each sampled trim position linear in the control points and provides a stable residual baseline. We exploit this property with a differentiable smooth-metric projection that enforces the sampled positions and penalizes rapid spatial variation in the correction introduced by projection. We further introduce a parameter-aware extension that updates rational weights and interior knots together with the control grid.
+
+The framework initializes the patch with MakeFilling and projects its control grid onto the sampled trimming constraints. Encoders extract features from the projected patch, its basis, the opening boundary, and the neighboring faces, which a decoder uses to predict control-point displacements. In the parameter-aware extension, separate branches predict bounded logarithmic weight corrections and monotone shifts of the interior knots. The collocation matrix is rebuilt from the updated NURBS parameters, and a second projection enforces the same trimming constraints on the updated control grid. During training, NURBS-Diff~\citep{nurbsdiff2022} evaluates the refined surface for comparison with reference samples using an area-weighted squared Chamfer loss. Gradients pass through parameter evaluation and projection to train the predictor.
+
+Our contributions are as follows.
+\begin{itemize}
+\item We design a differentiable smooth-metric projection that enforces prescribed positions at samples on the trimming curves and regularizes the spatial variation of the projection correction.
+\item We develop a freeform surface completion framework that combines geometric initialization with learned control-point refinement and uses differentiable NURBS evaluation to supervise the network with surface geometry.
+\item We demonstrate a parameter-aware extension in which the network updates rational weights and interior knots while the rebuilt projection maintains the sampled G0 collocation constraints. The preliminary trial reduces mean squared Chamfer distance by 25.25\% relative to MakeFilling and keeps the maximum residual of $A^*P^*=b$ at $1.19\times10^{-7}$.
+\item We evaluate shape accuracy, sampled attachment error, and curvature variation through baseline comparisons and ablations. The fixed-basis workflow reduces mean squared Chamfer distance by 23.00\% relative to MakeFilling, yields a smaller mean maximum sampled attachment gap than XNURBS in paired tests, and meets the sampled attachment criterion on its exported patches in the generative-baseline rerun.
+\end{itemize}
+
+The remainder of this paper is organized as follows. Section~\ref{sec:related} reviews geometric surface completion, learned CAD generation, and differentiable geometric constraints. Section~\ref{sec:method} formulates the completion problem, the smooth-metric projection, and the differentiable surface evaluation with its training objectives. Section~\ref{sec:experiments} reports the comparisons and ablations. Section~\ref{sec:discussion} discusses the results and the limitations of the current dataset, and Section~\ref{sec:conclusion} concludes the paper.
+
+\section{Related work}
+\label{sec:related}
+
+\subsection{Traditional geometric surface completion}
+\label{sec:related_geometry}
+Geometric surface completion constructs a patch from the boundary and the surrounding geometry. For triangle meshes, Liepa's hole-filling method~\citep{liepa2003} triangulates and fairs an opening, while the local repair method of Liu et al.~\citep{localmeshrepair2026} stitches a repaired triangulation into the mesh. For parametric surfaces, a Coons patch~\citep{coons1967} interpolates boundary curves, NURBS surface fitting~\citep{piegl1997} adjusts spline parameters to match geometric samples, and variational fairing~\citep{moreton1992} minimizes a geometric energy under boundary constraints. Open CASCADE's MakeFilling~\citep{occtfilling} and XNURBS~\citep{xnurbssoftware} provide practical tools for filling openings using their supporting geometry.
+
+These methods can construct smooth, editable parametric patches when the opening and its supports are available. Several interior shapes can satisfy the same local constraints, and a smoothness objective can suppress curvature features of the original face. Without a shape prior learned from examples, the geometric fill may therefore differ from the original design. We use MakeFilling to initialize the patch and learn how to refine its interior from the surrounding geometry.
+
+\subsection{Deep learning for CAD generation}
+\label{sec:related_generation}
+Deep generative models learn the geometry and topology of CAD boundary representations (B-reps). For completion from supplied faces, BrepGen~\citep{brepgen2024} injects noisy versions of the supplied faces during denoising, while BrepDiff~\citep{brepdiff2025} conditions single-stage diffusion on face grids and reconstructs the B-rep through surface extension and intersection. AutoBrep~\citep{autobrep2025} generates missing geometry and topology from tokens of the supplied faces. Other B-rep generators explore learned assembly in Stitch-A-Shape~\citep{stitchashape2025}, autoregressive sequences in BrepGPT~\citep{brepgpt2025} and BrepARG~\citep{breparg2026}, manifold constraints in HiFi-BRep~\citep{hifibrep2026}, parametric surface generation in ParaCAD~\citep{paracad2026}, and wireframe-conditioned surface generation in BrepForge~\citep{brepforge2026}.
+
+Related work shows how partial observations can inform CAD reconstruction. AdaPoinTr~\citep{adapointr2023} and EINet~\citep{einet2024} complete point clouds, view-guided completion~\citep{viewcompletion2025} adds image cues, and PaCo~\citep{paco2025} estimates planar primitives. ParSeNet~\citep{parsenet2020}, ComplexGen~\citep{complexgen2022}, and Point2CAD~\citep{point2cad2024} use point observations to recover parametric surfaces or B-rep structure. Adaptive hierarchical B-spline fitting~\citep{hybridfitting2026} improves surface fits through local refinement. When the retained CAD faces are available, BRepNet~\citep{brepnet2021} and UV-Net~\citep{uvnet2021} show how surface geometry and connectivity can inform learned features.
+
+These advances make it possible to recover plausible shapes from partial inputs. Many CAD generators are designed to synthesize a complete model, and conditioning on existing faces or a wireframe does not by itself guarantee that a generated face meets the prescribed positions along a particular trimming curve. In our task, the opening and the retained faces guide the learned refinement, while explicit constraints keep the patch at the prescribed trim samples.
+
+\subsection{Combining neural networks with geometric constraints}
+\label{sec:related_differentiable}
+Differentiable surface models and optimization layers allow neural networks to learn from surface geometry while accounting for constraints. NURBS-Diff~\citep{nurbsdiff2022} differentiates surface positions with respect to NURBS parameters, so a network that predicts control points can be trained using errors measured on the evaluated surface. NeuroNURBS~\citep{neuronurbs2024} learns compact representations of NURBS parameters, THB-Diff~\citep{thbdiff2024} supports differentiable evaluation and refinement of hierarchical splines, and DualBrep~\citep{dualbrep2026} represents surface geometry and face structure with continuous distance fields. OptNet~\citep{optnet2017} and differentiable convex optimization layers~\citep{convexlayers2019} propagate gradients through optimization problems, including projections formulated as convex programs. Augmented Lagrangian methods~\citep{qplayer2024} extend differentiation to infeasible quadratic programs, and penalty methods~\citep{penaltyqp2026} support differentiation through black-box quadratic programming solvers.
+
+Together, these tools provide gradients for learning surface parameters and for training through constrained optimization. For a specified opening, differentiable surface evaluation alone leaves attachment unconstrained, and projection onto attachment constraints alone leaves the interior shape underdetermined. We combine the two by projecting the control grid under a smooth metric to match sampled trim positions, then evaluating the projected surface with NURBS-Diff. The geometric loss trains the network to recover the missing interior through both operations.
+
+\section{Method}
+\label{sec:method}
+
+Section~\ref{sec:method_task} defines the NURBS completion problem. Section~\ref{sec:method_prediction} describes how the network predicts patch corrections from the opening and neighboring faces. Section~\ref{sec:method_projection} derives the projection that enforces the sampled trimming constraints. Section~\ref{sec:method_nurbsdiff} explains how geometric gradients reach the control points, knots, and network parameters. Section~\ref{sec:method_supervision} gives the training losses.
+
+\subsection{Problem Formulation}
+\label{sec:method_task}
+
+Given an opening $\Gamma$ and its neighboring faces $\mathcal F_{\rm sup}$, we recover a trimmed NURBS patch on the UV domain $\Omega$. Its control points $P_{ij}$ and basis parameters $\Theta=(U,V,\{w_{ij}\})$ define
+\begin{equation}
+\begin{aligned}
+s^{(\Theta)}(u,v;P)&=\sum_{i,j}R^{(\Theta)}_{ij}(u,v)P_{ij},
+   \qquad (u,v)\in\Omega,\\
+R^{(\Theta)}_{ij}(u,v)&=
+\frac{w_{ij}N_{i,p}(u;U)N_{j,q}(v;V)}
+{\sum_{r,s}w_{rs}N_{r,p}(u;U)N_{s,q}(v;V)} .
+\end{aligned}
+\label{eq:nurbs}
+\end{equation}
+where $U,V$ are knot vectors, $w_{ij}$ are positive rational weights, and $N_{i,p},N_{j,q}$ are B-spline bases of degrees $p,q$~\citep{piegl1997}.
+
+The network refines the MakeFilling control grid $P_0$. The fixed-basis model updates only the controls. The parameter-aware extension also predicts bounded corrections to the interior knots and weights,
+\begin{equation}
+w_{ij}=w^0_{ij}\exp(\delta_{ij;\theta}),\qquad
+U=U_0+\Delta U_\theta,\qquad V=V_0+\Delta V_\theta.
+\label{eq:parameter_updates}
+\end{equation}
+where $U_0,V_0,w^0_{ij}$ come from the initial patch. The degrees, knot multiplicities, boundary weights, and trim curves are fixed.
+
+For each trim sample $\xi_k$, $A^{(\Theta)}_{k,(i,j)}=R^{(\Theta)}_{ij}(\xi_k)$, and $b_k$ is the prescribed opening point. Training compares the projected patch $(P_\theta^{*(t)},\Theta_\theta^{(t)})$ with the deleted face samples $\mathcal Y^{(t)}$ on each training case $t\in\mathcal T$,
+\begin{equation}
+\min_\theta\ \frac{1}{|\mathcal T|}
+  \sum_{t\in\mathcal T}\mathcal L^{(t)}
+     \bigl(P_\theta^{*(t)},\Theta_\theta^{(t)},\mathcal Y^{(t)}\bigr),
+\qquad A^{(\Theta_\theta^{(t)})}P_\theta^{*(t)}=b^{(t)} .
+\label{eq:method_problem}
+\end{equation}
+The basis parameters $\Theta_\theta^{(t)}$ stay at their initial values in the fixed-basis model. Inference uses the partial CAD model to produce the editable patch.
+
+\subsection{Overall Architecture}
+\label{sec:method_prediction}
+Figure~\ref{fig:framework} follows the opening and neighboring faces through initialization, encoding, residual prediction, and projection. The projected control grid then feeds the training and inference branches.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth,height=0.8\textheight,keepaspectratio]{figures/fig1_framework.pdf}
+\caption{Fixed-basis completion pipeline from the input opening and adjacent faces (top) to the training and inference branches (bottom). The figure uses $P_0^{\rm proj}$, $\Delta P_0$, and $Q$ for $\bar P_0$, $\Delta P_\theta$, and $Q_H$ in the text.}
+\label{fig:framework}
+\end{figure}
+
+\textbf{Initialize and project.} At the top, MakeFilling~\citep{occtfilling} provides the initial surface and trim wire. Exact knot insertion brings the control grid to $23\times23$ ($L=529$ control points) where needed. We center the coordinates at the mean of opening samples and scale them by the diagonal of their bounding box. The first projection makes the initial grid $\bar P_0$ satisfy $A\bar P_0=b$ at the sampled trim locations.
+
+\textbf{Encode the boundary and the patch.} On the left, the boundary encoder groups sampled geometry and trim p-curves into edge and segment tokens. Cyclic attention and continuity scores produce boundary memory $M$ for the decoder. The length-weighted descriptor $g$ goes to the surface encoder on the right. This encoder combines $g$ with control-grid features from $\bar P_0$ and NURBS information $C$ (weights, knots, degrees, and $A$). Knot cross-attention enriches the resulting control-point queries, marked $X$ in the figure.
+
+\textbf{Decode and project the residual.} The control queries read $M$ through boundary cross-attention. Two axial control blocks exchange information along both grid directions. The residual head predicts displacement logits $Z_\theta$ at each control point. Pooling to $9\times9$, bilinear upsampling, and the bounded output in Eq.~\eqref{eq:network} give the raw update
+\begin{equation}
+\Delta P_\theta=
+0.1\tanh\!\left(\mathcal I_{9\to23}\mathcal A_{23\to9}Z_\theta\right).
+\label{eq:network}
+\end{equation}
+The second projection combines this update with $\bar P_0$ to obtain $P^*$ satisfying $AP^*=b$. With learned knots and weights, it instead enforces the equations using the rebuilt collocation matrix (Section~\ref{sec:method_nurbsdiff}).
+
+\textbf{Train or export.}
+\label{sec:method_inference}
+In training, NURBS-Diff evaluates the patch from $P^*$ and compares it with the deleted face through the geometric loss. In fixed-basis inference, the lower-right branch selects how much of the projected update to keep,
+\begin{equation}
+P(\alpha)=\bar P_0+\alpha(P^*-\bar P_0),\qquad
+AP(\alpha)=b.
+\label{eq:output}
+\end{equation}
+We evaluate $J$ at $\alpha\in\{1,0.75,0.5,0.25,0.125,0\}$ in descending order. We keep the first valid candidate with $J(P(\alpha))\le 2\max\{J(P_0),10^{-5}\}$, or the valid candidate with the lowest $J$ if none meets the threshold. The latter case is flagged. We rebuild the trimmed patch in the original CAD coordinates and export it as STEP. A closed solid requires a separate sewing and topology check.
+
+\subsection{Smooth-Metric Projection onto Trimming Constraints}
+\label{sec:method_projection}
+
+\noindent\textbf{Problem.} The trim wire can pass through the interior of the rectangular UV domain, so moving a control point can shift the attachment curve even when control-grid rim points are held fixed. Ordinary Euclidean projection can enforce the collocation equations, but its control-space norm gives no weight to how rapidly the resulting closure correction varies on the surface.
+
+\noindent\textbf{Design.} For the fixed-basis model, we use the same smooth-metric projection to make $P_0$ feasible and to restore feasibility after adding the learned residual. We obtain the collocation pairs from dense samples on the OCC trim wire and select numerically independent rows for the solve. The projection penalizes both the size of the required control correction and the second derivatives of the surface displacement induced by that correction over $\Omega$.
+
+\noindent\textbf{Mathematical implementation.} On a regular UV grid mapped to the unit box, let $a_\ell$ be the normalized trapezoidal weight at a valid trim-domain sample $\zeta_\ell$. Let $R$ denote the row vector of flattened rational basis values. Stack the rows $\sqrt{a_\ell}R_{uu}(\zeta_\ell)$, $\sqrt{2a_\ell}R_{uv}(\zeta_\ell)$, and $\sqrt{a_\ell}R_{vv}(\zeta_\ell)$ to form the operator $B$, using derivatives in normalized UV coordinates. For a candidate control matrix $X$, the solve is
+\begin{equation}
+\begin{aligned}
+\Pi_H(X)&=\operatorname*{arg\,min}_{P:\,AP=b}
+ \frac{1}{2}\operatorname{tr}\!\left((P-X)^\top H(P-X)\right),\\
+H&=L^{-1}I+\lambda B^\top B,\qquad \lambda=10^{-3}.
+\end{aligned}
+\label{eq:projection}
+\end{equation}
+For full-row-rank $A$ with $m$ rows, write its complete QR factorization as $A^\top=[Y\ Z]\,[T^\top\ 0]^\top$, where $T$ is upper triangular and the columns of $Z$ span $\ker A$. The triangular solve $T^\top D_{\rm f}=b-AX$ gives $P_{\rm f}=X+YD_{\rm f}$. The projected solution $P_{\rm f}+ZC$ minimizes the objective over the remaining degrees of freedom by solving
+\begin{equation}
+(Z^\top HZ)C=-Z^\top H(P_{\rm f}-X).
+\label{eq:projection_qr}
+\end{equation}
+The implementation constructs the fixed basis operators and solves in double precision, then checks the numerical constraint error of the returned controls against a tolerance of $10^{-6}$ for single-precision outputs. The affine projection gives $\bar P_0=\Pi_H(P_0)$ and
+\begin{equation}
+P^*=\Pi_H(\bar P_0+\Delta P_\theta)
+   =\bar P_0+Q_H\Delta P_\theta,\qquad
+Q_H=Z(Z^\top HZ)^{-1}Z^\top H,\qquad AQ_H=0 .
+\label{eq:feasible}
+\end{equation}
+When the null space is trivial, the affine constraints leave no residual freedom and $Q_H=0$.
+
+\noindent\textbf{Design advantage.} The null-space update gives $AP^*=b$ in exact arithmetic, so the predictor can improve shape while preserving the selected attachment positions. A feasible proposal is a fixed point of the projection. If closure requires a correction, the metric discourages rapid changes in that correction while leaving the candidate surface itself unpenalized by this term. The guarantee applies at the collocation samples. Dense trim agreement and higher-order contact are evaluated separately.
+
+\subsection{Differentiable NURBS Evaluation (NURBS-Diff)}
+\label{sec:method_nurbsdiff}
+
+After projection, the NURBS-Diff evaluator~\citep{nurbsdiff2022} computes positions, normals, area factors, and curvatures at valid UV samples. Let $C_{ij}=w_{ij}N_{i,p}(u;U)N_{j,q}(v;V)$, $F=\sum_{ij}C_{ij}P^*_{ij}$, and $D=\sum_{ij}C_{ij}$. For parameter directions $\alpha,\beta\in\{u,v\}$,
+\begin{equation}
+\hat s=\frac{F}{D},\qquad
+\hat s_\alpha=\frac{F_\alpha-\hat s D_\alpha}{D},\qquad
+\hat s_{\alpha\beta}
+=\frac{F_{\alpha\beta}-\hat s_\alpha D_\beta-\hat s_\beta D_\alpha-\hat s D_{\alpha\beta}}{D}.
+\label{eq:nurbs_derivatives}
+\end{equation}
+The cross product of the first derivatives gives the area factor and normal. The first and second fundamental forms give the principal curvatures.
+
+\textbf{Control-point gradients.} Let $g_a=\nabla_{\hat s_a}\mathcal L_{\rm pos}$ be the gradient that a position-based geometric loss sends to predicted sample $a$. With the basis fixed, a control point changes that sample in proportion to its rational basis value. Each control receives the weighted sum of the sample gradients. Writing $R_{\rm s}$ for the matrix of sample basis rows and $\hat{\mathbf S}_{\rm s}$ for the predicted sample matrix, the fixed-basis smooth projection transmits this gradient to the raw residual as
+\begin{equation}
+\nabla_{P^*_{ij}}\mathcal L_{\rm pos}
+=\sum_a R^{(\Theta)}_{ij}(u_a,v_a)g_a,\qquad
+\nabla_{\Delta P_\theta}\mathcal L_{\rm pos}
+=Q_H^\top R_{\rm s}^\top\nabla_{\hat{\mathbf S}_{\rm s}}\mathcal L_{\rm pos}.
+\label{eq:nurbs_gradient}
+\end{equation}
+The projection Jacobian $Q_H$ maps control updates into directions that preserve $AP=b$. Losses on normals and curvatures send additional gradients through the derivative expressions in Eq.~\eqref{eq:nurbs_derivatives}.
+
+\textbf{Knot gradients.} Moving a knot changes the support interval of a degree-zero basis function and the coefficients of the higher-degree Cox--de Boor recursion. The forward evaluation uses the exact interval indicator $N_{i,0}(u)=\mathbf 1\{U_i\leq u<U_{i+1}\}$ in the interior. In the backward pass, we replace the boundary impulse of this indicator by a narrow Gaussian $G_\sigma$ with standard deviation $\sigma=10^{-2}$ in knot-coordinate units. For a knot index $k$, the resulting degree-zero gradient is
+\begin{equation}
+\widetilde{\partial}_{U_k}N_{i,0}(u)
+=-\mathbf 1\{k=i\}G_\sigma(u-U_i)
++\mathbf 1\{k=i+1\}G_\sigma(u-U_{i+1}).
+\label{eq:knot_gradient}
+\end{equation}
+Moving the left boundary rightward shrinks the interval, while moving the right boundary rightward expands it. The signs in Eq.~\eqref{eq:knot_gradient} express these two effects. For higher degrees, automatic differentiation applies the product rule to the recursion coefficients and the lower-degree basis values. The same rule applies to the $V$ direction. For an active knot $\kappa$, the direct effect on a surface sample at fixed controls follows from the quotient rule,
+\begin{equation}
+\left.\frac{\partial \hat s}{\partial\kappa}\right|_{P^*}
+=\frac{1}{D}\sum_{ij}(P^*_{ij}-\hat s)\,
+       \frac{\partial C_{ij}}{\partial\kappa}.
+\label{eq:knot_surface_gradient}
+\end{equation}
+
+\textbf{Total gradient.} In the parameter-aware experiment, we rebuild $A^*$ using the predicted knots and weights, then use the differentiable Euclidean projection. For candidate controls $X$, this solves $(A^*A^{*\top})\Lambda=A^*X-b$ and returns $X-A^{*\top}\Lambda$. A knot change therefore affects both the surface basis directly and the projected controls through $A^*$. Weight changes follow the same two paths. To make these contributions explicit, write $\eta\in\{U,V,w\}$ for a learned parameter block and $\mathcal L_{\rm geom}$ for the terms evaluated on the projected surface. Their network gradient is
+\begin{equation}
+\nabla_\theta\mathcal L_{\rm geom}=(D_\theta P^*)^\top\nabla_{P^*}\mathcal L_{\rm geom}+\sum_{\eta\in\{U,V,w\}}(D_\theta\eta)^\top\left.\nabla_\eta\mathcal L_{\rm geom}\right|_{P^*}.
+\label{eq:geometry_total_gradient}
+\end{equation}
+The Jacobian products use flattened arrays. $D_\theta P^*$ includes both the decoder and the projection solve, including its dependence on the updated $A^*$. For the loss terms and weights $c_j$ in Eq.~\eqref{eq:weighted_objective}, the total gradient is $\nabla_\theta\mathcal L=\sum_j c_j\nabla_\theta\mathcal L_j$. AdamW uses this gradient to update $\theta$. The fixed-basis model omits the gradients for the frozen parameter blocks.
+
+\subsection{Training Objectives}
+\label{sec:method_supervision}
+Let $\hat s_a$ be a valid point sampled on the network-predicted surface and let $y_b$ be a valid point sampled on the reference surface. Let $j(a)$ and $i(b)$ denote the corresponding nearest-neighbor indices in the opposite point set. The primary shape loss is the area-weighted symmetric squared Chamfer distance,
+\begin{equation}
+\mathcal L_{\rm CD}=
+ \sum_a\omega_a\norm{\hat s_a-y_{j(a)}}^2+
+ \sum_b\nu_b\norm{y_b-\hat s_{i(b)}}^2,
+\label{eq:loss}
+\end{equation}
+where $\omega_a$ and $\nu_b$ each sum to one over the valid samples of their own surface. We normalize the predicted Jacobian area factors $J_S$ to obtain $\omega_a$ and use area weights from reference sampling for $\nu_b$. The training configuration detaches predicted area weights before differentiating the Chamfer and normal losses.
+
+The remaining terms supervise boundary attachment, local orientation, and surface regularity.
+\begin{itemize}
+\item \textbf{Normal and boundary alignment.} $\mathcal L_{\rm n}$ uses $1-|\mathbf n_x\cdot\mathbf n_y|$ on the same bidirectional nearest-neighbor pairs. $\mathcal L_{G^1}$ uses $1-(\mathbf n_P\cdot\mathbf n_{\rm sup})^2$ on labeled, reliable boundary edges, with confidence weights. $\mathcal L_{\partial,\max}$ averages the largest valid position gap per case, using dense boundary supervision when supplied and the sampled edge UVs otherwise. This term penalizes the worst sampled gap on the boundary supervision set.
+\item \textbf{Folding and curvature variation.} $\mathcal L_{\rm fold}$ penalizes small signed and unsigned Jacobian ratios relative to the input seed and opposes reversals between adjacent predicted normals. $\mathcal L_{\rm cv}$ penalizes local changes in mean curvature and curvedness on the valid UV grid. It averages the per-case statistic $J$, which combines a mean penalty and half the mean of the largest 5\% of penalties (Section~\ref{sec:experiments_setup}).
+\item \textbf{Fairness.} $\mathcal L_{\rm res}$ penalizes first and second finite differences of the projected update $P^*-\bar P_0$, with internal weights 0.1 and 1. $\mathcal L_{\rm abs}$ combines the mean normalized thin-plate density of the predicted surface with half the mean of its largest 5\% of values. $\mathcal L_{\rm rel}$ penalizes the squared positive part of $\log(r/0.98)$, where $r$ is the ratio of mean thin-plate densities of the predicted and seed surfaces with a numerical floor added to each.
+\item \textbf{Parameter regularization.} The parameter-aware extension adds $\mathcal L_{\rm knot}$, which penalizes interior-knot displacement, together with a logarithmic weight penalty $\mathcal L_{\rm weight}$ and a first-difference smoothness term $\mathcal L_{\rm wsmooth}$ over neighboring weights. These terms restrict the newly introduced degrees of freedom to bounded, spatially coherent changes.
+\end{itemize}
+The training objective combines these terms using the weights in Eq.~\eqref{eq:weighted_objective}.
+\begin{equation}
+\begin{aligned}
+\mathcal L={}&\mathcal L_{\rm CD}
+ + 0.003(\mathcal L_{\rm n}+\mathcal L_{G^1}+\mathcal L_{\rm rel})
+ + 0.5\mathcal L_{\partial,\max}\\
+ &+ 0.01(\mathcal L_{\rm fold}+\mathcal L_{\rm res})
+ + 3\times10^{-6}\mathcal L_{\rm abs}
+ + 3\times10^{-5}\mathcal L_{\rm cv}\\
+ &+ 0.01\mathcal L_{\rm knot}
+ + 10^{-4}\mathcal L_{\rm weight}
+ + 10^{-3}\mathcal L_{\rm wsmooth}.
+\end{aligned}
+\label{eq:weighted_objective}
+\end{equation}
+The three parameter-regularization terms vanish when weights and knots are frozen. We optimize the network with AdamW, weight decay $10^{-4}$, batches of two cases, four-step gradient accumulation, and random rotation augmentation. The adopted X20\_11 checkpoint continues the first ten epochs for forty more epochs, preserving optimizer moments and restarting the cosine learning-rate schedule from $5\times10^{-6}$ toward $10^{-6}$. The training objective uses $P^*$ before amplitude selection. The curvature-based rule is applied to validation and inference outputs.
+
+\section{Experiments}
+\label{sec:experiments}
+
+\subsection{Dataset, training, and evaluation}
+\label{sec:experiments_setup}
+
+We build a local completion dataset from ABC CAD models~\citep{abc2019} and a smaller set of Fusion 360 models. For each case, we select a freeform face whose removal leaves a closed opening. We retain the remaining B-rep as input and the removed trimmed face as the reference. We sample the opening and its neighboring faces, construct a MakeFilling initial patch from the available geometry, and store the inputs and reference surface samples for training. The final dataset contains 2018 training, 252 validation, and 238 test cases.
+
+The fixed-basis model learns control-point corrections from MakeFilling initial patches with the geometric supervision in Section~\ref{sec:method_supervision}. We train for 50 epochs with AdamW and random rotation augmentation. We then add knot and weight predictions to the network and resume training from the epoch-50 checkpoint for 25 more epochs on the same training split. We use Python 3.10 under Windows Subsystem for Linux, Open CASCADE through \texttt{pythonocc-core} 7.5.1 for CAD processing, and CUDA-enabled PyTorch for training.
+
+Both baseline tables use the opening bounding-box diagonal $s$ as the length scale. We draw 1024 samples per surface in proportion to triangle area. The squared Chamfer distance (CD) sums the two directional mean squared nearest-neighbor distances after normalization by $s$, as in Eq.~\eqref{eq:loss}. CD measures overall shape discrepancy. P95 is the 95th percentile of the combined bidirectional nearest-point distances and describes the upper tail of the shape error. The F-score at $1\%$ of $s$ is the harmonic mean of the proportions of prediction and reference samples within $0.01s$ of the opposite surface sample set. It measures surface overlap at that tolerance.
+
+We measure attachment by the maximum distance from sampled points on the original opening to the evaluated surface, using up to 65 arc-length samples per nondegenerate edge. We divide the maximum distance by the opening diagonal $s$ and multiply by $10^6$ to report the gap in parts per million (ppm). Thus 100\,ppm equals $0.01\%$ of $s$. The geometric comparison uses closest points on the triangulated CAD faces. The earlier XNURBS attachment check projects opening samples onto the untrimmed CAD surface and applies a 100\,ppm threshold. Bidirectional point-to-trimmed-face distance instead measures shape by projecting surface samples onto the opposite trimmed CAD face and averaging the two area-weighted directional means. We count geometric completion when the exported STEP can be read back with one additional face. The opening gap records how well that face fits the opening. A watertight completion must read back as a valid closed B-rep with no nondegenerate free edges.
+
+The ablations use the maximum residual of $AP=b$ to check the sampled positional constraints. The curvature variation $J$ measures local fluctuation in the surface. On the normalized UV grid it uses a smooth-L1 penalty on differences of asinh-transformed mean curvature and curvedness between neighboring samples, and adds the mean valid penalty to half the mean of its largest 5\%.
+
+\subsection{Comparison with geometric and generative baselines}
+\label{sec:experiments_quantitative}
+
+\subsubsection{Geometric baselines}
+
+On the 238 test cases, our method reduces mean CD from $7.959\times10^{-4}$ for MakeFilling to $6.128\times10^{-4}$, a 23.00\% reduction, with improvements in 211 cases. In the earlier 235-case XNURBS comparison, our method reduces mean CD by 3.73\% and mean point-to-trimmed-face distance by 19.44\%. The proportion of cases within the 100\,ppm sampled attachment tolerance increases from 69.79\% to 94.04\% (Figure~\ref{fig:boundary}).
+
+Table~\ref{tab:geometric_comparison} uses the shared surface-sampling protocol on the cases for which both CAD patches could be recovered and evaluated in this rerun.
+
+\begin{table}[!htbp]
+\centering\small
+\caption{Geometric comparison on 170 paired openings with available CAD patches. Distance columns report case-wise medians. The F-score is averaged across cases.}
+\label{tab:geometric_comparison}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lcccc@{}}
+\toprule
+Method & Squared CD $\downarrow$ & \thead{Opening gap\\(ppm) $\downarrow$} & \thead{P95\\(\% of $s$) $\downarrow$} & $F_{1\%}$ $\uparrow$ \\
+\midrule
+XNURBS & 0.000269 & 103.56 & 1.92 & 0.4926 \\
+Ours & 0.000244 & 49.26 & 1.87 & 0.5581 \\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+Table~\ref{tab:geometric_pass_rates} reports the original 235-pair pass rates. The joint criterion additionally requires the patch CD to be no greater than that of the MakeFilling initial patch $P_0$ for the same opening.
+
+\begin{table}[!htbp]
+\centering\small
+\caption{Attachment and joint pass rates in the 235-case XNURBS comparison.}
+\label{tab:geometric_pass_rates}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lcc@{}}
+\toprule
+Method & Gap at most 100\,ppm & \thead{Gap at most 100\,ppm\\and $\mathrm{CD}\leq\mathrm{CD}(P_0)$} \\
+\midrule
+XNURBS & 164/235 (69.79\%) & 105/235 (44.68\%) \\
+Ours & 221/235 (94.04\%) & 195/235 (82.98\%) \\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=0.82\linewidth]{figures/fig2_boundary.pdf}
+\caption{Distribution of the maximum sampled opening-to-support gap in the 235-case XNURBS comparison. The logarithmic horizontal axis shows gap in ppm of the opening scale. At 100\,ppm, pass rates are 94.04\% for our method and 69.79\% for XNURBS.}
+\label{fig:boundary}
+\end{figure}
+
+\subsubsection{Generative B-rep baselines}
+
+We evaluate BrepGen, BrepDiff, and AutoBrep. BrepGen and BrepDiff accept up to 49 retained faces when one additional face is requested. Of 238 inputs, 74 meet the limit and 66 also fit after BrepGen splits periodic faces. Using the same direct surface-fitting export, BrepGen yields 66 readable STEP files with one added face (66/66) and BrepDiff yields 73 (73/74). These are geometric completions. Both direct exports append a face without sewing, so their watertight counts are zero. BrepGen's native reconstruction stopped at regenerated edge loops, and BrepDiff's official topology reconstruction was unavailable in this environment.
+
+We submitted all 238 test cases to AutoBrep with boundary repair disabled. Of these, 36 exceeded the checkpoint's 200-face input limit, 71 exceeded its 3,000-token context window, and two failed during preprocessing because their edge samples collapsed to a point. The remaining 129 cases produced 516 candidates and no completed STEP. The decoder rejected 339 candidates that reached their available token budget without an end-of-completion token (EOC), 155 whose generated edges failed to match the referenced free edges, and 22 for other token-format or topology errors. An earlier run with boundary repair enabled yielded one readable, valid closed solid, case 0076.
+
+Table~\ref{tab:generative_candidates} compares the generated UV-grid surfaces with our grids on the same openings using squared CD, P95, and F-score.
+
+\begin{table}[!htbp]
+\centering\small
+\caption{Paired geometry of generated surface candidates. Each baseline is compared with our method on the same openings. Distance columns report case-wise medians. The F-score is averaged across cases.}
+\label{tab:generative_candidates}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}llccc@{}}
+\toprule
+Method & Cases & Squared CD $\downarrow$ & \thead{P95\\(\% of $s$) $\downarrow$} & $F_{1\%}$ $\uparrow$ \\
+\midrule
+BrepGen & 66 & 2.79 & 187.14 & 0.0014 \\
+Ours & 66 & 0.000316 & 2.08 & 0.4868 \\
+\midrule
+BrepDiff & 71 & 4.77 & 226.65 & 0.0041 \\
+Ours & 71 & 0.000316 & 2.07 & 0.4921 \\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+\subsection{Qualitative analysis of the surface corrections}
+\label{sec:experiments_qualitative}
+
+Figure~\ref{fig:qualitative} shows three cases from distinct geometry groups (0147, 0250, and 0037), with CD reductions of 76.04\%, 75.60\%, and 62.66\%. Figure~\ref{fig:initial_details} compares the A--A$'$ sections of these three cases and case 0209. The signed height difference is obtained by subtracting the reference profile from each output profile. Its mean absolute value is smaller after refinement in all four examples, showing local improvement along the selected cuts.
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=0.93\linewidth]{figures/fig3_qualitative.pdf}
+\caption{Surface refinement in cases 0147, 0250, and 0037. Each column shows one case, with rows for the target, MakeFilling initial surface, and refined surface in the same view and on the same axes. The three spatial coordinates are normalized by the opening scale $s$. The two rows below the views report the squared Chamfer distance before and after refinement in units of $10^{-4}$ and the percentage reduction for each case.}
+\label{fig:qualitative}
+\end{figure}
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=0.94\linewidth]{figures/fig4_details.png}
+\caption{Local sections for cases 0147, 0250, 0037, and 0209, arranged from left to right and top to bottom. For each case, the ID and A--A$'$ cut locator are grouped on the left. The upper plot shows the section profiles, and the lower plot shows their signed height differences from the target. Direct labels in the first case identify the shared line styles. Coordinates are normalized by the opening scale $s$. Numerical pairs below the outlines report the mean absolute height difference before and after refinement, in units of $10^{-3}s$.}
+\label{fig:initial_details}
+\end{figure}
+
+\subsection{Projection, amplitude, and pooling controls}
+\label{sec:experiments_controls}
+
+We test the contributions of smooth-metric projection and amplitude selection on the 238 test cases. The network proposes a change to the initial shape. Projection adjusts the control grid to bring the sampled boundary back to the opening and distributes the correction smoothly over the patch. Amplitude selection controls how much of the feasible shape change is kept. A full update uses $\alpha=1$, and the selection rule can keep a smaller fraction to reduce curvature fluctuations.
+
+Table~\ref{tab:components238} compares the raw network update with the projected update, with and without amplitude selection. The learned variants share the same initial feasible control grid and raw residual. Before the final projection, 0 of 238 outputs meet the $10^{-6}$ tolerance for $AP=b$. Smooth-metric projection raises this to 238 of 238, with a mean maximum residual of about $6.21\times10^{-9}$. Adding amplitude selection lowers $J$ from 29.52 to 28.36 and increases mean CD from $5.924\times10^{-4}$ to $6.128\times10^{-4}$, with all 238 cases still meeting the positional tolerance.
+
+\begin{table}[!htbp]
+\centering\small
+\caption{Controlled comparison of projection and amplitude selection on 238 test cases. Learned variants share the same feasible anchor and raw residual, allowing the effects of smooth-metric projection and amplitude selection to be examined separately.}
+\label{tab:components238}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lcccc@{}}
+\toprule
+\thead{Method} & \thead{Amplitude\\rule} & \thead{Mean CD\\($10^{-4}$) \(\downarrow\)} & \thead{Curvature\\variation $J$ \(\downarrow\)} & \thead{Position pass\\$\leq10^{-6}$ \(\uparrow\)} \\
+\midrule
+Initial surface & -- & 7.959 & 26.40 & 95/238 \\
+\midrule
+No final projection & No & 5.954 & 30.03 & 0/238 \\
+Smooth-metric projection & No & 5.924 & 29.52 & 238/238 \\
+\midrule
+\textbf{Ours (smooth metric)} & Yes & 6.128 & 28.36 & 238/238 \\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+Table~\ref{tab:supp_pooling} isolates $9\times9$ decoder pooling at inference on the 238 test cases. Both outputs are available for every case. The two settings share the frozen checkpoint, initial surfaces, trimming projection, curvature-based amplitude rule, and CPU. Pooling reduces mean CD by 8.60\% and mean curvature variation by 11.20\%. All cases pass the position check under both settings.
+
+\begin{table}[!htbp]
+\centering\small
+\caption{Paired inference comparison of $9\times9$ decoder pooling on the main test set.}
+\label{tab:supp_pooling}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lccc@{}}
+\toprule
+\thead{Method} & \thead{Mean squared CD\\($10^{-4}$) \(\downarrow\)} & \thead{Mean curvature\\variation $J$ \(\downarrow\)} & \thead{Position checks\\passed ($\leq10^{-6}$)} \\
+\midrule
+Pooling on & 6.1283 & 28.3614 & 238/238 \\
+Pooling off & 6.7053 & 31.9381 & 238/238 \\
+\midrule
+\shortstack[l]{On $-$ off\\(95\% paired interval)} & $-0.5770\,[-0.9155,\,-0.2627]$ & $-3.5766\,[-4.4637,\,-2.7719]$ & 0 cases \\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+\subsection{Geometric and control-point supervision}
+\label{sec:experiments_representation}
+
+We compare two ways to supervise the same surface-completion network. Control-point supervision uses a fitted control grid as the training target. For each training case, we keep the initial NURBS basis fixed and optimize the control points for 80 steps to fit the reference face. The network then learns to reproduce that fitted grid. Geometric supervision compares samples from the predicted and reference faces directly using squared Chamfer distance (CD).
+
+Both settings start from the same pretrained model and use all 2018 training cases. Each setting is trained for two epochs per seed and evaluated on the same 252 validation and 238 test cases. The three seeds produce a validation mean CD of $7.132\times10^{-4}$ for geometric supervision and $8.082\times10^{-4}$ for control-point supervision, both below the $9.428\times10^{-4}$ initialization. Geometric supervision is 11.75\% lower than control-point supervision on validation and 14.05\% lower on the test set (Table~\ref{tab:supervision_full}).
+
+\begin{table}[!htbp]
+\centering\small
+\caption{Mean squared CD after two full-data epochs for each supervision method, in units of $10^{-4}$. Validation uses all 252 cases; the final column evaluates the epoch-2 checkpoint on the 238 test cases.}
+\label{tab:supervision_full}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lccccc@{}}
+\toprule
+\thead{Supervision method} & \thead{Seed 42} & \thead{Seed 43} & \thead{Seed 44} & \thead{Validation\\mean $\pm$ s.d.} & \thead{Test\\mean} \\
+\midrule
+Control-point supervision & 8.058 & 8.013 & 8.175 & $8.082\pm0.083$ & 7.058 \\
+Geometric supervision & 7.059 & 7.129 & 7.209 & $7.132\pm0.075$ & 6.067 \\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+\FloatBarrier
+
+\section{Discussion}
+\label{sec:discussion}
+The experiments show benefits in shape recovery and sampled attachment accuracy. This section discusses the results and an unfavorable refinement, focusing on the limited size and diversity of the self-assembled dataset and the model's generalization.
+
+\subsection{Interpretation of the experimental results}
+\label{sec:discussion_interpretation}
+
+The main benefit is the combination of shape refinement and explicit positional control. On the 238-case test set, the complete workflow improves mean CD over initialization; in the paired XNURBS comparison, its clearest advantages concern mean trimmed-face distance and sampled attachment gaps.
+
+The controlled comparisons clarify why the components are separated. Projection preserves the selected trimming positions, whereas the smooth metric changes how the closure correction is distributed. Amplitude selection additionally moderates curvature variation, with some cost in mean CD. Thus, shape recovery, correction regularity, and positional feasibility represent complementary objectives rather than a single measure of completion quality.
+
+\subsection{Failure cases and dataset limitations}
+\label{sec:discussion_limits}
+
+Figure~\ref{fig:regression} compares three cross-sections in case 0003. The initial profiles closely follow the reference, while the refined profiles bow inward relative to it. Over the full patch, CD increases from $3.427\times10^{-4}$ to $10.677\times10^{-4}$, a rise of 211.51\%. The update still satisfies the positional equations at the sampled trimming locations.
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=\linewidth]{figures/fig5_regression.png}
+\caption{Unfavorable refinement in case 0003. The upper-left panel shows the cut locations and the whole-patch squared Chamfer distance before and after refinement. The A--A$'$ profile is at lower left, B--B$'$ at upper right, and C--C$'$ at lower right. Coordinates and heights are normalized by the opening scale $s$. The A--A$'$ profile identifies the shared line styles. Brackets mark the maximum inward deviations in units of $10^{-3}s$.}
+\label{fig:regression}
+\end{figure}
+
+The current dataset was collected and assembled by the authors and contains 2508 surface-completion cases. Its size and geometric diversity remain limited, so the training examples may not sufficiently cover the range of surface shapes, opening boundaries, and neighboring-face configurations encountered in practice.
+
+This limited coverage may restrict generalization to geometries that are poorly represented in the training set and may contribute to failures such as case 0003. For these cases, an inaccurate learned correction can move an initially close surface away from the target even when the sampled attachment constraints remain satisfied.
+
+\subsection{NURBS-parameter learning, dataset expansion, and network architecture}
+\label{sec:discussion_future}
+
+We also examined whether the network can refine the parameterization itself rather than keeping the initial NURBS basis fixed. A preliminary extension adds bounded logarithmic weight corrections and monotone shifts of the interior knots. After each parameter update, the network rebuilds the rational collocation matrix and projects the control grid so that $A^*P^*=b$ at the selected trim samples. Table~\ref{tab:parameter_aware238} compares this extension with MakeFilling and the fixed-basis network under the same 238-case test protocol.
+
+\begin{table}[!htbp]
+\centering\small
+\caption{Controlled comparison of the preliminary parameter-aware extension on 238 test cases. The two neural models use the same single-step inference protocol without the curvature-based amplitude rule. Lower values are better. The maximum residual column refers to the sampled G0 collocation equations $A^*P^*=b$, not to a continuous-curve proof.}
+\label{tab:parameter_aware238}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lccccc@{}}
+\toprule
+\thead{Method} &
+\thead{Updated\\NURBS DOFs} &
+\thead{Mean CD\\($10^{-4}$) \(\downarrow\)} &
+\thead{Curvature\\variation $J$ \(\downarrow\)} &
+\thead{Fairness\\($10^{-3}$) \(\downarrow\)} &
+\thead{Max sampled G0\\residual \(\downarrow\)} \\
+\midrule
+MakeFilling & -- & 7.959 & 26.396 & 4.049 & $2.02\times10^{-3}$ \\
+Fixed-basis network & $P$ & 5.924 & 29.522 & 4.321 & $1.19\times10^{-7}$ \\
+Parameter-aware network & $P,W,U,V$ & 5.949 & 32.365 & 4.127 & $1.19\times10^{-7}$ \\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+Relative to MakeFilling, the parameter-aware network lowers mean CD by 25.25\% and improves 213 of 238 cases. Relative to the fixed-basis network, its mean CD is 0.42\% higher, although its fairness loss is 4.49\% lower. Curvature variation increases by 9.63\% relative to the fixed-basis model and by 22.61\% relative to MakeFilling. Thus, the additional parameters expose a usable optimization direction but do not yet improve the main shape metric under this short trial.
+
+The validation outputs show that the new branches are active rather than collapsing to the initial parameterization. The maximum logarithmic weight correction is $2.47\times10^{-3}$, the root-mean-square interior-knot shift is $6.89\times10^{-4}$, and the knot-order validity fraction is 1.0 with no order violations. The maximum sampled G0 residual remains $1.19\times10^{-7}$, below the $10^{-6}$ deployment threshold. The denser boundary diagnostic also decreases from $2.18\times10^{-3}$ for MakeFilling to $1.09\times10^{-3}$, although it is not a continuous-curve G0 certificate.
+
+Future work will expand the self-assembled dataset by collecting more CAD models and constructing additional surface-completion cases. We will broaden the coverage of surface shapes, opening boundaries, and neighboring-face configurations, with particular attention to geometries that are underrepresented in the current data.
+
+The next stage will jointly increase the dataset and train the network to update all NURBS parameters: control points, rational weights, knot vectors and multiplicities, and degrees under explicit ordering and validity constraints. We will also learn trimming parameterizations when the retained faces do not determine a unique patch domain. Candidate architectures will be compared under the same training and evaluation settings to assess whether they reduce unfavorable refinements, preserve attachment on dense trim samples, and improve generalization.
+
+\FloatBarrier
+
+\section{Conclusion}
+\label{sec:conclusion}
+We presented a trimming-constrained residual learning method for recovering a missing freeform CAD face at a prescribed opening. The method refines a MakeFilling NURBS patch using cues from the opening and neighboring faces, while a differentiable projection preserves the prescribed attachment positions at trim samples. On the test cases, the fixed-basis workflow reduces mean squared Chamfer distance by 23.00\% relative to MakeFilling initialization, yields smaller sampled attachment gaps than XNURBS in paired tests, and produces usable patches on more openings than the evaluated B-rep generators. A preliminary parameter-aware trial further shows that the network can adjust internal weights and knots and then restore the sampled G0 collocation constraints. Future work will expand the geometric diversity of the dataset and extend joint parameter learning to all NURBS parameters.
+
+\FloatBarrier
+\begingroup
+\small
+\setlength{\bibsep}{2pt}
+\bibliographystyle{elsarticle-num}
+\bibliography{references}
+\endgroup
+\end{document}
